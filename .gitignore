@@ -1,0 +1,8 @@
+# Build output
+build/
+dist/
+
+# Drafts written while creating a Feishu document: they contain real memory contents
+feishu/
+
+.DS_Store
