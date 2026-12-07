@@ -22,7 +22,9 @@ ChatPal 是一个 macOS 桌面浮窗，帮母语是中文的人用英文聊天�
 
 ## 文档
 
-完整文档在 [`docs/`](docs/README.md) 目录，也可以用 GitBook 阅读。
+在线阅读：<https://heygo.gitbook.io/chatpal>
+
+文档的源文件在 [`docs/`](docs/README.md) 目录，推送到 `main` 后在线版会自动更新。
 
 | 想做什么 | 看哪一页 |
 |-|-|
