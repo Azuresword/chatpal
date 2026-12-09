@@ -64,6 +64,58 @@ struct StyleMemory: Codable {
     var samplesAtCard = 0
 }
 
+// MARK: - Reading files that lack a field
+
+// A file written by another version, or edited by hand, may lack fields this version has.
+// A missing field takes its default; without this, one missing field anywhere made the whole
+// file unreadable. Writing is unchanged.
+
+extension MemoryItem {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = try c.decode(String.self, forKey: .kind)
+        text = try c.decode(String.self, forKey: .text)
+        let seen = try c.decodeIfPresent(Date.self, forKey: .last)
+        first = try c.decodeIfPresent(Date.self, forKey: .first) ?? seen ?? Date()
+        last = seen ?? first
+        hits = try c.decodeIfPresent(Int.self, forKey: .hits) ?? 1
+        status = try c.decodeIfPresent(Status.self, forKey: .status) ?? .active
+        pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+        previous = try c.decodeIfPresent(String.self, forKey: .previous)
+        stability = try c.decodeIfPresent(Double.self, forKey: .stability)
+        episode = try c.decodeIfPresent(Int.self, forKey: .episode)
+        links = try c.decodeIfPresent([String].self, forKey: .links)
+    }
+}
+
+extension ContactMemory {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        items = try c.decodeIfPresent([MemoryItem].self, forKey: .items) ?? []
+        tombstones = try c.decodeIfPresent([String].self, forKey: .tombstones) ?? []
+        log = try c.decodeIfPresent([MemoryChange].self, forKey: .log) ?? []
+        picks = try c.decodeIfPresent([String: Int].self, forKey: .picks) ?? [:]
+        reads = try c.decodeIfPresent(Int.self, forKey: .reads) ?? 0
+        readsAtConsolidation = try c.decodeIfPresent(Int.self, forKey: .readsAtConsolidation) ?? 0
+        // Never hand out an id that is already in use.
+        let used = items.compactMap { Int($0.id.dropFirst()) }.max() ?? 0
+        nextID = max(try c.decodeIfPresent(Int.self, forKey: .nextID) ?? 1, used + 1)
+        updated = try c.decodeIfPresent(Date.self, forKey: .updated) ?? items.map(\.last).max() ?? Date()
+        snapshots = try c.decodeIfPresent([Snapshot].self, forKey: .snapshots) ?? []
+    }
+}
+
+extension StyleMemory {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        samples = try c.decodeIfPresent([String].self, forKey: .samples) ?? []
+        card = try c.decodeIfPresent(String.self, forKey: .card) ?? ""
+        samplesAtCard = try c.decodeIfPresent(Int.self, forKey: .samplesAtCard) ?? 0
+    }
+}
+
 // MARK: - The store
 
 /// Memory that iterates. Each screen read is an observation that adds, confirms, revises,
@@ -109,6 +161,21 @@ final class Memory: ObservableObject {
         var contacts: [ContactMemory]
         var style: StyleMemory
         var generated: [String]
+
+        init(contacts: [ContactMemory], style: StyleMemory, generated: [String]) {
+            self.contacts = contacts
+            self.style = style
+            self.generated = generated
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 2
+            contacts = try c.decode([ContactMemory].self, forKey: .contacts)
+            // Required, and an object: in the first format this is a plain list, which must not pass as this one.
+            style = try c.decode(StyleMemory.self, forKey: .style)
+            generated = try c.decodeIfPresent([String].self, forKey: .generated) ?? []
+        }
     }
 
     /// The first format: one free-text note per contact.
@@ -158,8 +225,38 @@ final class Memory: ObservableObject {
             }
             style.samples = old.style
             generated = old.generated
+        } else if !data.allSatisfy({ $0 == 0x20 || $0 == 0x0A || $0 == 0x0D || $0 == 0x09 }) {
+            // Starting empty is all that can be done, but the next save would then replace the
+            // file: keep what was there, so the notes can still be recovered by hand.
+            unreadable = true
+            unreadableBackup = Memory.keepUnreadable(data)
+            NSLog("ChatPal: the memory file could not be read; a copy was kept at %@", unreadableBackup?.path ?? "(copy failed)")
         }
         prune()
+    }
+
+    /// The memory file was there at launch but could not be read.
+    private(set) var unreadable = false
+    /// Where the memory file was copied to when it could not be read at launch.
+    private(set) var unreadableBackup: URL?
+
+    /// Copies an unreadable memory file next to the original, readable by the user only.
+    /// The same content is kept once, however many launches see it.
+    private static func keepUnreadable(_ data: Data, now: Date = Date()) -> URL? {
+        let fm = FileManager.default
+        let dir = url.deletingLastPathComponent()
+        let stem = url.deletingPathExtension().lastPathComponent + ".unreadable-"
+        for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] where name.hasPrefix(stem) {
+            let earlier = dir.appendingPathComponent(name)
+            if (try? Data(contentsOf: earlier)) == data { return earlier }
+        }
+        let stamp = DateFormatter()
+        stamp.locale = Locale(identifier: "en_US_POSIX")
+        stamp.dateFormat = "yyyyMMdd-HHmmss"
+        let copy = dir.appendingPathComponent(stem + stamp.string(from: now) + ".json")
+        guard !fm.fileExists(atPath: copy.path), (try? data.write(to: copy, options: .atomic)) != nil else { return nil }
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: copy.path)
+        return copy
     }
 
     private func save() {

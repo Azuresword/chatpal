@@ -459,6 +459,11 @@ func runMemoryCLI(_ args: [String]) {
             guard let card = await ask(Prompts.styleCard, samples) else { exit(1) }
             memory.setStyleCard(card)
         }
+        if let backup = memory.unreadableBackup {
+            print("原来的记忆文件读不出来，这次从空白开始。原文件另存在：\(backup.path)")
+        } else if memory.unreadable {
+            print("原来的记忆文件读不出来，这次从空白开始。原文件没能另存，下次保存记忆时会被覆盖。")
+        }
         for contact in memory.contacts {
             print("【\(contact.name)】读过 \(contact.reads) 次，选择记录 \(contact.picks)")
             for item in contact.items {
