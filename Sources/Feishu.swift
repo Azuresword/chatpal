@@ -281,6 +281,13 @@ final class FeishuSync: ObservableObject {
     /// Memory changes come in bursts (a read, then tidying, then a pin); wait for them to settle.
     private func memoryChanged() {
         guard linked, auto else { return }
+        // The memory started empty because its file could not be read: syncing now would
+        // replace the document, the last readable copy of the notes, with that empty memory.
+        // A sync the user asks for with「立即同步」still goes ahead.
+        if Memory.shared.unreadable {
+            status = "记忆文件没读出来，已暂停自动同步，免得飞书文档被空白记忆覆盖"
+            return
+        }
         scheduled?.cancel()
         scheduled = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 12_000_000_000)
