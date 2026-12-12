@@ -400,6 +400,7 @@ func runCLI(_ args: [String]) {
             print("【这次读屏对记忆的改动】")
             for change in changes { print("  \(MemoryChangeList.describe(change))") }
             if changes.isEmpty { print("  （没有新增或修改；已有条目被再次确认的不单独列出）") }
+            if let problem = await MainActor.run(body: { Memory.shared.problem }) { print("  ⚠️ \(problem)") }
         }
         for section in parseSections(raw) {
             print("【\(section.title)】")
@@ -459,11 +460,7 @@ func runMemoryCLI(_ args: [String]) {
             guard let card = await ask(Prompts.styleCard, samples) else { exit(1) }
             memory.setStyleCard(card)
         }
-        if let backup = memory.unreadableBackup {
-            print("原来的记忆文件读不出来，这次从空白开始。原文件另存在：\(backup.path)")
-        } else if memory.unreadable {
-            print("原来的记忆文件读不出来，这次从空白开始。原文件没能另存，下次保存记忆时会被覆盖。")
-        }
+        if let problem = memory.problem { print(problem) }
         for contact in memory.contacts {
             print("【\(contact.name)】读过 \(contact.reads) 次，选择记录 \(contact.picks)")
             for item in contact.items {

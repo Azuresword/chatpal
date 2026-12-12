@@ -1043,6 +1043,13 @@ struct MemoryView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if let problem = memory.problem {
+                    Text(problem)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.orange)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let contact = current {
                     contactSection(contact)
                 } else {

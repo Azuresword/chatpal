@@ -202,7 +202,18 @@ final class Memory: ObservableObject {
     }
 
     private init() {
-        guard let data = try? Data(contentsOf: Memory.url) else { return }
+        let data: Data
+        do {
+            data = try Data(contentsOf: Memory.url)
+        } catch {
+            // No file yet is the normal first launch. A file that is there but cannot be opened
+            // (wrong owner or permissions) must not be replaced by the next save.
+            if FileManager.default.fileExists(atPath: Memory.url.path) {
+                unreadable = true
+                NSLog("ChatPal: the memory file could not be opened (%@); it will be left as it is", error.localizedDescription)
+            }
+            return
+        }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         if let file = try? decoder.decode(File.self, from: data) {
@@ -239,6 +250,23 @@ final class Memory: ObservableObject {
     private(set) var unreadable = false
     /// Where the memory file was copied to when it could not be read at launch.
     private(set) var unreadableBackup: URL?
+    /// The file could not be read and no copy of it exists: saving would destroy the only one,
+    /// so this run keeps what it learns in memory and leaves the file alone.
+    var leavesFileAlone: Bool { unreadable && unreadableBackup == nil }
+    /// Why the last save did not reach the disk; nil once a save succeeds.
+    @Published private(set) var saveError: String?
+
+    /// One line for the user when memory is not being kept as usual, or nil when all is well.
+    var problem: String? {
+        if let backup = unreadableBackup {
+            return "原来的记忆文件读不出来，这次从空白开始。原文件另存在：\(backup.path)"
+        }
+        if unreadable {
+            return "原来的记忆文件读不出来，也没能另存。为了不覆盖它，这次新记的内容只留到退出为止。"
+        }
+        if let error = saveError { return "记忆没能保存：\(error)" }
+        return nil
+    }
 
     /// Copies an unreadable memory file next to the original, readable by the user only.
     /// The same content is kept once, however many launches see it.
@@ -263,10 +291,17 @@ final class Memory: ObservableObject {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? encoder.encode(File(contacts: contacts, style: style, generated: generated)) else { return }
-        try? data.write(to: Memory.url, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Memory.url.path)
-        NotificationCenter.default.post(name: .memoryChanged, object: nil)
+        defer { NotificationCenter.default.post(name: .memoryChanged, object: nil) }
+        if leavesFileAlone { return }
+        do {
+            let data = try encoder.encode(File(contacts: contacts, style: style, generated: generated))
+            try data.write(to: Memory.url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Memory.url.path)
+            if saveError != nil { saveError = nil }
+        } catch {
+            if saveError == nil { NSLog("ChatPal: the memory could not be saved: %@", error.localizedDescription) }
+            saveError = error.localizedDescription
+        }
     }
 
     // MARK: Strength and forgetting
