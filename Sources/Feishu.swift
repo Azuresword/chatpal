@@ -261,6 +261,11 @@ final class FeishuSync: ObservableObject {
     @Published var auto: Bool { didSet { d.set(auto, forKey: "feishu.auto") } }
     @Published private(set) var busy = false
     @Published private(set) var status = ""
+    /// Auto-sync stopped because the memory file could not be read. Kept across launches:
+    /// after a restart the new, nearly empty memory reads fine, and syncing it would replace
+    /// the document that still holds the old notes. A sync the user starts lifts it.
+    private var paused: Bool { didSet { d.set(paused, forKey: "feishu.pausedUnreadable") } }
+    private static let pausedNote = "记忆文件之前没读出来，自动同步仍暂停，免得飞书文档被覆盖。确认可以覆盖后点「立即同步」恢复"
 
     private var scheduled: Task<Void, Never>?
     private var observer: NSObjectProtocol?
@@ -273,6 +278,8 @@ final class FeishuSync: ObservableObject {
         docURL = d.string(forKey: "feishu.url") ?? ""
         boardToken = d.string(forKey: "feishu.board") ?? ""
         auto = d.object(forKey: "feishu.auto") == nil ? true : d.bool(forKey: "feishu.auto")
+        paused = d.bool(forKey: "feishu.pausedUnreadable")
+        if paused && !docID.isEmpty { status = FeishuSync.pausedNote }
         observer = NotificationCenter.default.addObserver(forName: .memoryChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.memoryChanged() }
         }
@@ -280,12 +287,19 @@ final class FeishuSync: ObservableObject {
 
     /// Memory changes come in bursts (a read, then tidying, then a pin); wait for them to settle.
     private func memoryChanged() {
-        guard linked, auto else { return }
+        guard linked else { return }
         // The memory started empty because its file could not be read: syncing now would
         // replace the document, the last readable copy of the notes, with that empty memory.
         // A sync the user asks for with「立即同步」still goes ahead.
+        // The pause outlives this run, since the next launch reads the empty memory fine.
         if Memory.shared.unreadable {
-            status = "记忆文件没读出来，已暂停自动同步，免得飞书文档被空白记忆覆盖"
+            paused = true
+            if auto { status = "记忆文件没读出来，已暂停自动同步，免得飞书文档被空白记忆覆盖" }
+            return
+        }
+        guard auto else { return }
+        if paused {
+            status = FeishuSync.pausedNote
             return
         }
         scheduled?.cancel()
@@ -316,6 +330,7 @@ final class FeishuSync: ObservableObject {
         docID = id
         docURL = doc["url"] as? String ?? ""
         boardToken = board
+        paused = false
         status = "已创建 · \(FeishuSync.clock())"
         return true
     }
@@ -362,6 +377,9 @@ final class FeishuSync: ObservableObject {
             status = "正文已同步，画板没更新（\(board.message)）"
             return false
         }
+        // The user chose to write this memory over the document: auto-sync can resume, unless
+        // this run's memory is the unreadable one, which sets the pause again on its next change.
+        if paused && !Memory.shared.unreadable { paused = false }
         status = "已同步 · \(FeishuSync.clock())"
         return true
     }
@@ -371,6 +389,7 @@ final class FeishuSync: ObservableObject {
         docID = ""
         docURL = ""
         boardToken = ""
+        paused = false
         status = ""
     }
 
