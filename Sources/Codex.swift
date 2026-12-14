@@ -383,16 +383,47 @@ actor CodexServer {
         return String(raw.prefix(300))
     }
 
+    /// How long one request may go unanswered. A hidden default lets the self-test use less.
+    private static var requestTimeout: Double {
+        let set = UserDefaults.standard.double(forKey: "codex.requestTimeout")
+        return set > 0 ? set : 60
+    }
+
+    /// Sends a request and waits for its answer. Requests run one at a time, so a request that
+    /// is never answered would hold up every later one: it gives up after `requestTimeout`,
+    /// and when its task is cancelled.
     private func request(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
         nextID += 1
         let id = nextID
-        return try await withCheckedThrowingContinuation { c in
-            pending[id] = c
-            if !send(["id": id, "method": method, "params": params]) {
-                pending[id] = nil
-                c.resume(throwing: LLMError(message: "连不上本机 Codex"))
-            }
+        let watchdog = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(CodexServer.requestTimeout * 1_000_000_000))
+            if !Task.isCancelled { await self?.giveUp(id) }
         }
+        defer { watchdog.cancel() }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { c in
+                pending[id] = c
+                if !send(["id": id, "method": method, "params": params]) {
+                    pending[id] = nil
+                    c.resume(throwing: LLMError(message: "连不上本机 Codex"))
+                }
+            }
+        } onCancel: {
+            Task { await self.abandon(id) }
+        }
+    }
+
+    /// The request's task was cancelled: stop waiting for the answer.
+    private func abandon(_ id: Int) {
+        pending.removeValue(forKey: id)?.resume(throwing: CancellationError())
+    }
+
+    /// No answer in time. A server that stops answering is likely stuck, so it is ended
+    /// and the next request starts a fresh one.
+    private func giveUp(_ id: Int) {
+        guard let waiting = pending.removeValue(forKey: id) else { return }
+        stop()
+        waiting.resume(throwing: LLMError(message: "本机 Codex 太久没有回应，已结束它，再试一次会重新启动"))
     }
 
     @discardableResult
