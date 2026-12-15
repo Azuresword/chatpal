@@ -84,6 +84,12 @@ $BIN --cli image <截图文件路径>
 $BIN --cli screen "Google Chrome"
 ```
 
+检查本机 GPT 或本机 Claude 是否已登录（和设置页的状态行是同一个检查，不发请求）：
+
+```bash
+$BIN --cli login
+```
+
 查看当前的记忆：
 
 ```bash

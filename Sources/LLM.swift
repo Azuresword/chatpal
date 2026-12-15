@@ -705,20 +705,9 @@ enum LocalClaude {
 
     /// Whether `claude` is signed in; nil when that could not be determined.
     static func loggedIn(_ exe: URL) async -> Bool? {
-        await withCheckedContinuation { done in
-            DispatchQueue.global().async {
-                let proc = process(exe, ["auth", "status"])
-                let out = Pipe()
-                proc.standardOutput = out
-                proc.standardError = FileHandle.nullDevice
-                proc.standardInput = FileHandle.nullDevice
-                guard (try? proc.run()) != nil else { return done.resume(returning: nil) }
-                let data = out.fileHandleForReading.readDataToEndOfFile()
-                proc.waitUntilExit()
-                let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-                done.resume(returning: obj?["loggedIn"] as? Bool)
-            }
-        }
+        guard let result = await runStatusCommand(process(exe, ["auth", "status"]), includeErrors: false) else { return nil }
+        let obj = (try? JSONSerialization.jsonObject(with: result.output)) as? [String: Any]
+        return obj?["loggedIn"] as? Bool
     }
 
     /// Opens Terminal on the program's login command (`claude auth login`, `codex login`).
@@ -821,5 +810,45 @@ enum LocalClaude {
             return LLMError(message: "本机 Claude 还没登录：点右上角齿轮，在设置里点「去登录」")
         }
         return LLMError(message: "本机 Claude 出错：\(text.prefix(300))")
+    }
+}
+
+// MARK: - Short status commands
+
+/// How long a sign-in check (`codex login status`, `claude auth status`) may take. A hidden
+/// setting, `login.checkTimeout`, shortens it for the self-test.
+private var statusCheckTimeout: Double {
+    let set = UserDefaults.standard.double(forKey: "login.checkTimeout")
+    return set > 0 ? set : 20
+}
+
+/// Runs a short status command and returns what it printed and its exit status; nil when it
+/// could not be started or did not finish in time, in which case it is ended. Waiting without
+/// a limit would leave the settings page on "checking" for good when the program hangs, or
+/// when a helper it started keeps the output pipe open.
+func runStatusCommand(_ proc: Process, includeErrors: Bool) async -> (output: Data, status: Int32)? {
+    final class Box: @unchecked Sendable { var data = Data() }
+    return await withCheckedContinuation { done in
+        DispatchQueue.global().async {
+            let out = Pipe()
+            proc.standardOutput = out
+            proc.standardError = includeErrors ? out : FileHandle.nullDevice
+            proc.standardInput = FileHandle.nullDevice
+            let exited = DispatchSemaphore(value: 0)
+            proc.terminationHandler = { _ in exited.signal() }
+            guard (try? proc.run()) != nil else { return done.resume(returning: nil) }
+            let box = Box()
+            let read = DispatchSemaphore(value: 0)
+            DispatchQueue.global().async {
+                box.data = out.fileHandleForReading.readDataToEndOfFile()
+                read.signal()
+            }
+            let deadline = DispatchTime.now() + statusCheckTimeout
+            guard exited.wait(timeout: deadline) == .success, read.wait(timeout: deadline) == .success else {
+                if proc.isRunning { proc.terminate() }
+                return done.resume(returning: nil)
+            }
+            done.resume(returning: (box.data, proc.terminationStatus))
+        }
     }
 }

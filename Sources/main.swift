@@ -330,7 +330,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 func runCLI(_ args: [String]) {
     let live = args.first == "screen"
     guard live || (args.count >= 2 && ["read", "next", "reply", "image"].contains(args[0])) else {
-        print("usage: ChatPal --cli read|next|reply \"text\" [second text]  |  --cli image <file>  |  --cli screen [app name]")
+        print("usage: ChatPal --cli read|next|reply \"text\" [second text]  |  --cli image <file>  |  --cli screen [app name]  |  --cli login")
         exit(2)
     }
     let settings = Settings.shared
@@ -423,6 +423,25 @@ func runCLI(_ args: [String]) {
     dispatchMain()
 }
 
+/// `ChatPal --cli login` prints whether the local program in use (Codex or Claude) is signed
+/// in, the same check the settings page runs; it never sends a request.
+func runLoginCLI() {
+    guard case .success(let config) = Settings.shared.currentConfig(), let exe = config.executable,
+          config.provider == .codex || config.provider == .local else {
+        print("当前的 AI 服务不是本机 GPT 或本机 Claude，或者没找到程序")
+        exit(2)
+    }
+    Task {
+        let state = config.provider == .codex ? await LocalCodex.loggedIn(exe) : await LocalClaude.loggedIn(exe)
+        switch state {
+        case true?: print("已登录"); exit(0)
+        case false?: print("还没登录"); exit(1)
+        case nil: print("没查到登录状态，程序没有回应"); exit(1)
+        }
+    }
+    dispatchMain()
+}
+
 /// `ChatPal --cli memory` prints what is remembered; `--cli consolidate <name>` and
 /// `--cli stylecard` run the two background maintenance steps now instead of when they fall due.
 func runMemoryCLI(_ args: [String]) {
@@ -488,6 +507,10 @@ signal(SIGPIPE, SIG_IGN)
 if let i = CommandLine.arguments.firstIndex(of: "--cli"), CommandLine.arguments.count > i + 1,
    ["memory", "consolidate", "stylecard", "feishu-xml", "feishu-body", "feishu-mermaid", "feishu-sync"].contains(CommandLine.arguments[i + 1]) {
     runMemoryCLI(Array(CommandLine.arguments[(i + 1)...].prefix { !$0.hasPrefix("-") }))
+}
+if let i = CommandLine.arguments.firstIndex(of: "--cli"), CommandLine.arguments.count > i + 1,
+   CommandLine.arguments[i + 1] == "login" {
+    runLoginCLI()
 }
 if let i = CommandLine.arguments.firstIndex(of: "--cli") {
     runCLI(Array(CommandLine.arguments[(i + 1)...].prefix { !$0.hasPrefix("-") }))

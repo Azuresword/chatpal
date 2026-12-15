@@ -38,6 +38,9 @@ final class ViewModel: ObservableObject {
     @Published var sentSinceInsight = false
     /// Whether the local `claude` is signed in; nil until checked.
     @Published var localLoggedIn: Bool?
+    /// True while a sign-in check runs, so "still checking" and "could not tell" look different.
+    @Published var checkingLogin = false
+    private var loginCheck = 0
     /// How much of the ChatGPT plan's weekly allowance is used, when the backend is Codex.
     @Published var quotaUsed: Int?
     @Published var quotaResets: Date?
@@ -252,12 +255,19 @@ final class ViewModel: ObservableObject {
         let provider = settings.provider
         guard provider == .local || provider == .codex, case .success(let config) = settings.currentConfig(),
               let exe = config.executable else {
+            loginCheck += 1
             localLoggedIn = nil
+            checkingLogin = false
             return
         }
+        // Only the latest check counts: an older one that finishes late must not overwrite it.
+        loginCheck += 1
+        let check = loginCheck
+        checkingLogin = true
         Task { [weak self] in
             let state = provider == .codex ? await LocalCodex.loggedIn(exe) : await LocalClaude.loggedIn(exe)
-            guard let self, self.settings.provider == provider else { return }
+            guard let self, self.loginCheck == check, self.settings.provider == provider else { return }
+            self.checkingLogin = false
             self.localLoggedIn = state
             if state == false, openSettingsIfSignedOut { self.showSettings = true }
             if state == true { self.prepareBackend() }
@@ -1758,10 +1768,15 @@ struct SettingsView: View {
                     Label("已找到，但还没登录", systemImage: "exclamationmark.circle.fill")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.orange)
-                case nil:
+                case nil where vm.checkingLogin:
                     Label("正在检查登录状态…", systemImage: "circle.dotted")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
+                case nil:
+                    Label("没查到登录状态，程序没有回应", systemImage: "questionmark.circle")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.orange)
+                        .help("可以直接试着用；出错的话在终端里运行登录命令看看，再点「重新检查」")
                 }
                 Spacer()
                 if vm.localLoggedIn == false {

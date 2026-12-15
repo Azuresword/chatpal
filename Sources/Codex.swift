@@ -46,20 +46,10 @@ enum LocalCodex {
 
     /// Whether Codex is signed in; nil when that could not be determined.
     static func loggedIn(_ exe: URL) async -> Bool? {
-        await withCheckedContinuation { done in
-            DispatchQueue.global().async {
-                let proc = process(exe, ["login", "status"])
-                let out = Pipe()
-                proc.standardOutput = out
-                proc.standardError = out
-                proc.standardInput = FileHandle.nullDevice
-                guard (try? proc.run()) != nil else { return done.resume(returning: nil) }
-                let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                proc.waitUntilExit()
-                if text.localizedCaseInsensitiveContains("not logged in") { return done.resume(returning: false) }
-                done.resume(returning: text.localizedCaseInsensitiveContains("logged in") ? true : (proc.terminationStatus == 0 ? true : false))
-            }
-        }
+        guard let result = await runStatusCommand(process(exe, ["login", "status"]), includeErrors: true) else { return nil }
+        let text = String(decoding: result.output, as: UTF8.self)
+        if text.localizedCaseInsensitiveContains("not logged in") { return false }
+        return text.localizedCaseInsensitiveContains("logged in") ? true : result.status == 0
     }
 
     /// Names of the MCP servers in the user's Codex config. They are switched off for this
