@@ -41,6 +41,8 @@ final class ViewModel: ObservableObject {
     /// True while a sign-in check runs, so "still checking" and "could not tell" look different.
     @Published var checkingLogin = false
     private var loginCheck = 0
+    /// After 「去登录」: keeps checking in the background until the sign-in goes through.
+    private var loginWatch: Task<Void, Never>?
     /// How much of the ChatGPT plan's weekly allowance is used, when the backend is Codex.
     @Published var quotaUsed: Int?
     @Published var quotaResets: Date?
@@ -270,7 +272,7 @@ final class ViewModel: ObservableObject {
             self.checkingLogin = false
             self.localLoggedIn = state
             if state == false, openSettingsIfSignedOut { self.showSettings = true }
-            if state == true { self.prepareBackend() }
+            if state == true { self.loginWatch?.cancel(); self.prepareBackend() }
         }
     }
 
@@ -297,9 +299,27 @@ final class ViewModel: ObservableObject {
         return line
     }
 
+    /// Opens the sign-in in Terminal, then notices by itself when it has gone through, so the
+    /// user does not have to come back and press 「重新检查」. Gives up quietly after five minutes.
     func loginLocal() {
-        guard case .success(let config) = settings.currentConfig(), let exe = config.executable else { return }
-        _ = LocalClaude.openLogin(exe, arguments: config.provider == .codex ? "login" : "auth login")
+        guard case .success(let config) = settings.currentConfig(), let exe = config.executable,
+              LocalClaude.openLogin(exe, arguments: config.provider == .codex ? "login" : "auth login") else { return }
+        let provider = config.provider
+        loginWatch?.cancel()
+        loginWatch = Task { [weak self] in
+            // Stop once the provider or program changes, or a manual check already found the sign-in.
+            let stillWanted: @MainActor () -> Bool = { [weak self] in
+                guard let self, self.localLoggedIn != true, self.settings.provider == provider,
+                      case .success(let now) = self.settings.currentConfig() else { return false }
+                return now.executable == exe
+            }
+            guard await waitForLogin(provider: provider, exe: exe, limit: 300, stillWanted: stillWanted),
+                  let self, stillWanted() else { return }
+            self.loginCheck += 1 // an older check that finishes late must not undo this
+            self.checkingLogin = false
+            self.localLoggedIn = true
+            self.prepareBackend()
+        }
     }
 
     /// Codex is quick only once its server and thread are up, so get them going before the first request.

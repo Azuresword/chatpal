@@ -716,7 +716,7 @@ enum LocalClaude {
         let script = workDir.deletingLastPathComponent().appendingPathComponent("login.command")
         let quoted = exe.path.replacingOccurrences(of: "'", with: "'\\''")
         let path = exe.deletingLastPathComponent().path.replacingOccurrences(of: "'", with: "'\\''")
-        let text = "#!/bin/zsh\nexport PATH='\(path)':\"$PATH\"\n'\(quoted)' \(arguments)\necho\necho '登录完成后可以关掉这个窗口，回到浮窗点「重新检查」。'\n"
+        let text = "#!/bin/zsh\nexport PATH='\(path)':\"$PATH\"\n'\(quoted)' \(arguments)\necho\necho '登录完成后可以关掉这个窗口。浮窗几秒内会自己发现；没变的话点「重新检查」。'\n"
         guard (try? text.write(to: script, atomically: true, encoding: .utf8)) != nil else { return false }
         try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         return NSWorkspace.shared.open(script)
@@ -820,6 +820,25 @@ enum LocalClaude {
 private var statusCheckTimeout: Double {
     let set = UserDefaults.standard.double(forKey: "login.checkTimeout")
     return set > 0 ? set : 20
+}
+
+/// After the user starts signing in, runs the sign-in check every few seconds until the program
+/// reports signed in (true), or until `limit` seconds have passed, the task is cancelled or
+/// `stillWanted` says the result no longer matters (false). The check only asks the program
+/// whether it is signed in; nothing is sent to the AI service. A hidden setting,
+/// `login.watchEvery`, shortens the pause between checks for the self-test.
+func waitForLogin(provider: Provider, exe: URL, limit: Double,
+                  stillWanted: @escaping @MainActor () -> Bool = { true }) async -> Bool {
+    let every = UserDefaults.standard.double(forKey: "login.watchEvery")
+    let pause = every > 0 ? every : 4
+    let deadline = Date().addingTimeInterval(limit)
+    while !Task.isCancelled, await stillWanted() {
+        let state = provider == .codex ? await LocalCodex.loggedIn(exe) : await LocalClaude.loggedIn(exe)
+        if state == true { return true }
+        if Date().addingTimeInterval(pause) > deadline { return false }
+        try? await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000))
+    }
+    return false
 }
 
 /// Runs a short status command and returns what it printed and its exit status; nil when it

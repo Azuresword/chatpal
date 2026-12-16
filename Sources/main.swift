@@ -431,7 +431,13 @@ func runLoginCLI() {
         print("当前的 AI 服务不是本机 GPT 或本机 Claude，或者没找到程序")
         exit(2)
     }
+    // `-login.wait <seconds>` keeps checking, as the settings page does after 「去登录」.
+    let wait = UserDefaults.standard.double(forKey: "login.wait")
     Task {
+        if wait > 0 {
+            if await waitForLogin(provider: config.provider, exe: exe, limit: wait) { print("已登录"); exit(0) }
+            print("等了 \(Int(wait)) 秒还没登录"); exit(1)
+        }
         let state = config.provider == .codex ? await LocalCodex.loggedIn(exe) : await LocalClaude.loggedIn(exe)
         switch state {
         case true?: print("已登录"); exit(0)
