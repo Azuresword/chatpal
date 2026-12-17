@@ -161,7 +161,8 @@ final class ViewModel: ObservableObject {
 
     /// Looks at the chat window itself: captures it, has the model read the conversation
     /// off the image, and replaces the tracked thread with what is on screen.
-    func readScreen() {
+    /// `capture` is replaced only by the self-test, which has no chat window to look at.
+    func readScreen(capture: @escaping () async throws -> ScreenShot = { try await ScreenReader.captureChatWindow() }) {
         insightTask?.cancel()
         insightRaw = ""
         insightError = nil
@@ -171,7 +172,7 @@ final class ViewModel: ObservableObject {
         insightTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let shot = try await ScreenReader.captureChatWindow()
+                let shot = try await capture()
                 try Task.checkCancellation()
                 self.clearFollowUps()
                 self.screenSource = shot.label
@@ -182,8 +183,11 @@ final class ViewModel: ObservableObject {
                                            style: self.styleBlock,
                                            knownContacts: self.settings.rememberContacts ? self.memory.knownContactsBlock : nil)
                 for try await chunk in LLM.stream(system: Prompts.screen, user: user, image: shot.image, config: config) {
+                    // A newer request owns the text now; a piece that was already on its way must not join it.
+                    try Task.checkCancellation()
                     self.insightRaw += chunk
                 }
+                try Task.checkCancellation() // a cancelled stream ends quietly rather than throwing
                 self.applyTranscript(final: true)
             } catch {
                 if !Task.isCancelled {
@@ -206,6 +210,9 @@ final class ViewModel: ObservableObject {
             if !turns.isEmpty {
                 transcriptApplied = true
                 thread = turns
+                // The person changes together with the conversation. The replies can be used long
+                // before the read is over, and must not go out with the last person's notes.
+                activeContact = Memory.contactName(in: sections)
             }
         }
         if final {
@@ -399,6 +406,7 @@ final class ViewModel: ObservableObject {
             guard !Task.isCancelled else { return }
             do {
                 for try await chunk in LLM.stream(system: system, user: user, config: config) {
+                    try Task.checkCancellation() // see readScreen
                     self?[keyPath: raw] += chunk
                 }
             } catch {

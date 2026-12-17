@@ -420,17 +420,23 @@ final class Memory: ObservableObject {
 
     // MARK: Taking in a screen read
 
+    /// Who a screen read says the conversation is with; nil when it does not say.
+    static func contactName(in sections: [OutputSection]) -> String? {
+        let name = sections.first { $0.title == "对方" }?.body
+            .components(separatedBy: "\n").first?
+            .trimmingCharacters(in: CharacterSet(charactersIn: " \t\"“”「」"))
+        return name?.isEmpty == false ? name : nil
+    }
+
     /// Applies what a finished screen read learned: updates to the notes about the person
     /// on screen, and the user's own lines as samples of their voice.
     @discardableResult
     func absorb(_ sections: [OutputSection], rememberContacts: Bool, learnStyle: Bool) -> (name: String?, changes: [MemoryChange]) {
-        let name = sections.first { $0.title == "对方" }?.body
-            .components(separatedBy: "\n").first?
-            .trimmingCharacters(in: CharacterSet(charactersIn: " \t\"“”「」"))
+        let name = Memory.contactName(in: sections)
         if learnStyle, let transcript = sections.first(where: { $0.title == "对话记录" }) {
             self.learnStyle(from: parseTranscript(transcript).filter(\.mine).flatMap { $0.text.components(separatedBy: "\n") })
         }
-        guard let name, !name.isEmpty, rememberContacts else { return (name?.isEmpty == false ? name : nil, []) }
+        guard let name, rememberContacts else { return (name, []) }
 
         var operations = sections.first { $0.title == "记忆更新" }?.lines ?? []
         // An older-style free-text note is taken as a set of new facts.
