@@ -46,6 +46,7 @@ final class ViewModel: ObservableObject {
     /// How much of the ChatGPT plan's weekly allowance is used, when the backend is Codex.
     @Published var quotaUsed: Int?
     @Published var quotaResets: Date?
+    private var quotaCheck = 0
 
     /// Prediction of the next turn, made after I send something.
     @Published var nextRaw = ""
@@ -285,19 +286,26 @@ final class ViewModel: ObservableObject {
 
     /// This app and the user's own Codex work draw on the same allowance, so show where it stands.
     func refreshQuota() {
+        // Only the latest reading counts, and only while Codex is still the service in use.
+        quotaCheck += 1
+        let check = quotaCheck
         guard case .success(let config) = settings.currentConfig(), config.provider == .codex else {
             quotaUsed = nil
+            quotaResets = nil
             return
         }
         Task { [weak self] in
-            guard let usage = await CodexServer.shared.usage(config: config) else { return }
-            self?.quotaUsed = usage.percent
-            self?.quotaResets = usage.resets
+            guard let usage = await CodexServer.shared.usage(config: config),
+                  let self, self.quotaCheck == check, self.settings.provider == .codex else { return }
+            self.quotaUsed = usage.percent
+            self.quotaResets = usage.resets
         }
     }
 
+    /// Shown only while the service in use is Codex: someone who switched away because the
+    /// allowance ran low should not keep seeing the warning.
     var quotaLine: String? {
-        guard let used = quotaUsed else { return nil }
+        guard settings.provider == .codex, let used = quotaUsed else { return nil }
         var line = "本周 ChatGPT 额度已用 \(used)%"
         if let resets = quotaResets, resets > Date() {
             let hours = Int(resets.timeIntervalSinceNow / 3600)
