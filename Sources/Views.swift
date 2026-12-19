@@ -47,6 +47,8 @@ final class ViewModel: ObservableObject {
     @Published var quotaUsed: Int?
     @Published var quotaResets: Date?
     private var quotaCheck = 0
+    /// When the allowance was last asked for, so finishing requests re-read it now and then.
+    private var quotaAskedAt: Date?
 
     /// Prediction of the next turn, made after I send something.
     @Published var nextRaw = ""
@@ -190,6 +192,7 @@ final class ViewModel: ObservableObject {
                 }
                 try Task.checkCancellation() // a cancelled stream ends quietly rather than throwing
                 self.applyTranscript(final: true)
+                self.refreshQuotaAfterRequest()
             } catch {
                 if !Task.isCancelled {
                     if case ScreenError.permission = error { self.needsScreenPermission = true }
@@ -294,12 +297,24 @@ final class ViewModel: ObservableObject {
             quotaResets = nil
             return
         }
+        quotaAskedAt = Date()
         Task { [weak self] in
             guard let usage = await CodexServer.shared.usage(config: config),
                   let self, self.quotaCheck == check, self.settings.provider == .codex else { return }
             self.quotaUsed = usage.percent
             self.quotaResets = usage.resets
         }
+    }
+
+    /// Re-reads the allowance after a request has gone through, at most every few minutes,
+    /// so the figure keeps up while the user chats. Reading it is not a model request.
+    /// A hidden default, `quota.refreshEvery` (seconds), lets the self-test use less.
+    private func refreshQuotaAfterRequest() {
+        let defaults = UserDefaults.standard
+        let every = defaults.object(forKey: "quota.refreshEvery") == nil ? 300 : max(0, defaults.double(forKey: "quota.refreshEvery"))
+        guard settings.provider == .codex else { return }
+        if let asked = quotaAskedAt, Date().timeIntervalSince(asked) < every { return }
+        refreshQuota()
     }
 
     /// Shown only while the service in use is Codex: someone who switched away because the
@@ -417,6 +432,7 @@ final class ViewModel: ObservableObject {
                     try Task.checkCancellation() // see readScreen
                     self?[keyPath: raw] += chunk
                 }
+                self?.refreshQuotaAfterRequest()
             } catch {
                 if !Task.isCancelled { self?[keyPath: failure] = error.localizedDescription }
             }
