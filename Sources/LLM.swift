@@ -461,18 +461,27 @@ enum LLM {
     static func stream(system: String, user: String, image: LLMImage? = nil, config: LLMConfig) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
+                let received = ReceivedText()
+                let emit: (String) -> Void = { text in
+                    received.note(text)
+                    continuation.yield(text)
+                }
                 do {
                     switch config.provider {
                     case .codex:
                         // Codex keeps one thread per conversation, so the instructions travel with each request.
                         try await CodexServer.shared.run(config: config, prompt: system + "\n\n# Input\n\n" + user,
-                                                         image: image) { continuation.yield($0) }
+                                                         image: image, emit: emit)
                     case .local:
-                        try await LocalClaude.run(system: system, user: user, image: image, config: config) { continuation.yield($0) }
+                        try await LocalClaude.run(system: system, user: user, image: image, config: config, emit: emit)
                     case .anthropic:
-                        try await anthropic(system: system, user: user, image: image, config: config, useFallback: true) { continuation.yield($0) }
+                        try await anthropic(system: system, user: user, image: image, config: config, useFallback: true, emit: emit)
                     case .openai:
-                        try await openai(system: system, user: user, image: image, config: config) { continuation.yield($0) }
+                        try await openai(system: system, user: user, image: image, config: config, emit: emit)
+                    }
+                    // Ending without a word would leave the panel blank, with nothing to say why.
+                    if received.isEmpty && !Task.isCancelled {
+                        throw LLMError(message: "AI 服务没有返回内容，再试一次。一直这样的话，在设置里换一个模型")
                     }
                     continuation.finish()
                 } catch {
@@ -540,7 +549,9 @@ enum LLM {
             throw httpError(status: status, body: text)
         }
 
+        var stray = StrayBody()
         for try await line in bytes.lines {
+            stray.note(line)
             guard let event = sseJSON(line) else { continue }
             switch event["type"] as? String {
             case "content_block_delta":
@@ -559,6 +570,7 @@ enum LLM {
                 break
             }
         }
+        if let problem = stray.problem { throw problem }
     }
 
     // MARK: OpenAI-compatible chat completions (other providers, local servers)
@@ -594,7 +606,9 @@ enum LLM {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else { throw httpError(status: status, body: try await collect(bytes)) }
 
+        var stray = StrayBody()
         for try await line in bytes.lines {
+            stray.note(line)
             guard let event = sseJSON(line) else { continue }
             if let err = event["error"] as? [String: Any] {
                 throw LLMError(message: "服务出错：\(err["message"] as? String ?? "未知错误")")
@@ -605,9 +619,52 @@ enum LLM {
                 emit(text)
             }
         }
+        if let problem = stray.problem { throw problem }
     }
 
     // MARK: Helpers
+
+    /// Whether a request has produced anything to show yet.
+    private final class ReceivedText: @unchecked Sendable {
+        private(set) var isEmpty = true
+        func note(_ text: String) {
+            if isEmpty, text.contains(where: { !$0.isWhitespace }) { isEmpty = false }
+        }
+    }
+
+    /// The body of a "successful" answer that is not a model's stream at all. An API address
+    /// that is slightly off often answers 200 with a web page, or with an error in plain JSON.
+    private struct StrayBody {
+        private var streamed = false
+        private var text = ""
+
+        mutating func note(_ line: String) {
+            // Any line of the event-stream format counts, comments sent as keep-alives included.
+            if ["data:", "event:", ":"].contains(where: line.hasPrefix) { streamed = true }
+            if !streamed, text.count < 20_000 { text += line + "\n" }
+        }
+
+        /// What to tell the user; nil when the body was a stream, or had nothing in it.
+        var problem: LLMError? {
+            let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !streamed, !body.isEmpty else { return nil }
+            if body.hasPrefix("<") {
+                return LLMError(message: "API 地址返回的是网页，不是模型的回复。检查设置里的「API 地址」，OpenAI 兼容的地址一般以 /v1 结尾")
+            }
+            if let detail = errorDetail(body) { return LLMError(message: "服务出错：\(clipped(detail))") }
+            return LLMError(message: "看不懂服务返回的内容，检查设置里的「API 地址」和模型名：\(clipped(body))")
+        }
+    }
+
+    /// The sentence meant for people inside a JSON error body, in the shapes services use.
+    private static func errorDetail(_ body: String) -> String? {
+        guard let data = body.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        if let err = obj["error"] as? [String: Any], let m = err["message"] as? String { return m }
+        return obj["message"] as? String ?? obj["error"] as? String
+    }
+
+    private static func clipped(_ s: String) -> String { s.count > 240 ? String(s.prefix(240)) + "…" : s }
 
     private static func trimSlash(_ s: String) -> String {
         var s = s
@@ -633,14 +690,7 @@ enum LLM {
     }
 
     private static func httpError(status: Int, body: String) -> LLMError {
-        var detail = body.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let data = body.data(using: .utf8),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            if let err = obj["error"] as? [String: Any], let m = err["message"] as? String { detail = m }
-            else if let m = obj["message"] as? String { detail = m }
-            else if let m = obj["error"] as? String { detail = m }
-        }
-        if detail.count > 240 { detail = String(detail.prefix(240)) + "…" }
+        let detail = clipped(errorDetail(body) ?? body.trimmingCharacters(in: .whitespacesAndNewlines))
         let hint: String
         switch status {
         case 401, 403: hint = "API Key 无效或没有权限"
