@@ -138,6 +138,8 @@ final class ViewModel: ObservableObject {
         needsScreenPermission = false
         insightRaw = ""
         insightError = nil
+        // A cancelled task never clears its flag; if this request stops at the settings, nothing else will.
+        insightLoading = false
         guard let config = config(into: \.insightError) else { return }
         let user = Prompts.context(thread: thread, persona: persona, register: registerMode.rawValue,
                                    style: styleBlock, contactName: activeContact, contactNotes: contactNotes)
@@ -170,6 +172,7 @@ final class ViewModel: ObservableObject {
         insightRaw = ""
         insightError = nil
         needsScreenPermission = false
+        insightLoading = false // see runInsight
         guard let config = config(into: \.insightError) else { return }
         insightLoading = true
         insightTask = Task { [weak self] in
@@ -363,6 +366,7 @@ final class ViewModel: ObservableObject {
         nextTask?.cancel()
         nextRaw = ""
         nextError = nil
+        nextLoading = false // see runInsight
         guard let config = config(into: \.nextError) else { return }
         let user = Prompts.context(thread: thread, persona: persona, register: settledRegister,
                                    style: styleBlock, contactName: activeContact, contactNotes: contactNotes)
@@ -377,6 +381,7 @@ final class ViewModel: ObservableObject {
         replyTask?.cancel()
         replyRaw = ""
         replyError = nil
+        replyLoading = false // see runInsight
         guard let config = config(into: \.replyError) else { return }
         // If I already answered, this draft is a fresh message rather than a rewrite of that answer.
         let user = Prompts.context(thread: thread, persona: persona, register: settledRegister, draft: text,
