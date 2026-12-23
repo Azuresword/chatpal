@@ -67,7 +67,9 @@ final class ViewModel: ObservableObject {
     @Published var detectedRegister: RegisterMode?
 
     /// Shrunk to the small orb: out of the way until wanted.
-    @Published var collapsed = false
+    @Published var collapsed = false {
+        didSet { if oldValue && !collapsed { skipClipboardCopiedWhileCollapsed() } }
+    }
     /// How tall the main page's content is, so the panel can be exactly as tall as it needs.
     @Published var contentHeight: CGFloat = 0
     @Published var hovering = false
@@ -94,12 +96,19 @@ final class ViewModel: ObservableObject {
     private var insightTask: Task<Void, Never>?
     private var nextTask: Task<Void, Never>?
     private var replyTask: Task<Void, Never>?
-    private var lastClipboardChange = NSPasteboard.general.changeCount
+    /// The system clipboard; the self-test passes one of its own so it never touches the user's.
+    private let pasteboard: NSPasteboard
+    private var lastClipboardChange: Int
     private var fromScreen = false
     private var maintenanceTask: Task<Void, Never>?
     private var transcriptApplied = false
     /// The turn added by my latest copy, replaced if I pick a different version before anything else happens.
     private var pendingSentID: UUID?
+
+    init(pasteboard: NSPasteboard = .general) {
+        self.pasteboard = pasteboard
+        lastClipboardChange = pasteboard.changeCount
+    }
 
     var insightSections: [OutputSection] { parseSections(insightRaw) }
     var nextSections: [OutputSection] { parseSections(nextRaw) }
@@ -477,7 +486,7 @@ final class ViewModel: ObservableObject {
     /// I picked one of the English messages: copy it, put it in the chat app's input box
     /// when that is switched on and allowed, and count it as what I am sending.
     func use(_ text: String, id: String) {
-        let pb = NSPasteboard.general
+        let pb = pasteboard
         pb.clearContents()
         pb.setString(text, forType: .string)
         lastClipboardChange = pb.changeCount
@@ -516,7 +525,7 @@ final class ViewModel: ObservableObject {
     /// Reads the clipboard as the other person's message. Runs on a click,
     /// or by itself when auto-capture is on.
     func pasteIncoming() {
-        let pb = NSPasteboard.general
+        let pb = pasteboard
         lastClipboardChange = pb.changeCount
         clipboardPending = false
         guard let s = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else {
@@ -530,18 +539,28 @@ final class ViewModel: ObservableObject {
 
     /// Called on a timer while the panel is visible.
     func pollClipboard() {
-        let pb = NSPasteboard.general
+        let pb = pasteboard
         guard pb.changeCount != lastClipboardChange else { return }
         lastClipboardChange = pb.changeCount
         guard pb.types?.contains(.string) == true else { return }
         if settings.autoClipboard {
             guard let s = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   ViewModel.looksLikeEnglishChat(s) else { return }
+            clipboardPending = false
             incoming = String(s.prefix(4000))
             submitIncoming()
         } else {
             clipboardPending = true
         }
+    }
+
+    /// Opening the panel must not send what was copied while it was closed: that may be from
+    /// anywhere, and it would also cut off a screen read started by the same shortcut.
+    /// It is only offered, by highlighting the paste button, and its text is not read here.
+    private func skipClipboardCopiedWhileCollapsed() {
+        guard pasteboard.changeCount != lastClipboardChange else { return }
+        lastClipboardChange = pasteboard.changeCount
+        clipboardPending = pasteboard.types?.contains(.string) == true
     }
 
     /// Mostly Latin letters and shaped like sentences. A copied chunk of chat may carry
@@ -1789,7 +1808,7 @@ struct SettingsView: View {
                     }
                     .toggleStyle(.switch)
                     .controlSize(.small)
-                    Text("开启后，浮窗显示期间你复制的英文句子会直接发给 AI 服务分析（没有空格的长串如密码、链接不会被读取）。关闭后只有点「粘贴对方消息」才读剪贴板。")
+                    Text("开启后，浮窗显示期间你复制的英文句子会直接发给 AI 服务分析（没有空格的长串如密码、链接不会被读取）。收起时复制的不会自动发送，展开后点「粘贴剪贴板」才读。关闭后也只有点它才读。")
                         .font(.system(size: 10.5))
                         .foregroundStyle(.tertiary)
                         .fixedSize(horizontal: false, vertical: true)
