@@ -211,7 +211,7 @@ final class ViewModel: ObservableObject {
                     self.insightError = error.localizedDescription
                 }
             }
-            if !Task.isCancelled { self.insightLoading = false }
+            if !Task.isCancelled { self.finished(\.insightLoading) }
         }
     }
 
@@ -451,11 +451,14 @@ final class ViewModel: ObservableObject {
                 if !Task.isCancelled { self?[keyPath: failure] = error.localizedDescription }
             }
             // A cancelled task has been replaced by a newer one that owns these flags now.
-            if !Task.isCancelled {
-                self?[keyPath: loading] = false
-                if self?.collapsed == true { self?.unseen = true }
-            }
+            if !Task.isCancelled { self?.finished(loading) }
         }
+    }
+
+    /// A request ended, with a result or an error: stop its spinner, and mark the orb if nobody saw it.
+    private func finished(_ loading: FlagPath) {
+        self[keyPath: loading] = false
+        if collapsed { unseen = true }
     }
 
     private var persona: String { settings.persona.trimmingCharacters(in: .whitespacesAndNewlines) }
